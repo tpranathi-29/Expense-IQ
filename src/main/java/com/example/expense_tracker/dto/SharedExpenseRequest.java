@@ -15,10 +15,32 @@ public record SharedExpenseRequest(
         @NotNull @Positive BigDecimal totalAmount,
         @NotNull LocalDate date,
         @NotBlank String payerEmail,
-        @NotEmpty List<@Valid ShareRequest> shares) {
+        @NotEmpty List<@Valid ShareRequest> shares,
+        String category,
+        SplitType splitType) {
+
+    public SharedExpenseRequest(
+            String description,
+            BigDecimal totalAmount,
+            LocalDate date,
+            String payerEmail,
+            List<ShareRequest> shares,
+            String category) {
+        this(description, totalAmount, date, payerEmail, shares, category, SplitType.AMOUNT);
+    }
+
+    public enum SplitType {
+        AMOUNT,
+        PERCENTAGE
+    }
 
     public record ShareRequest(
             @NotBlank String userEmail,
-            @NotNull @Positive BigDecimal amount) {
+            @Positive BigDecimal amount,
+            @Positive BigDecimal percentage) {
+
+        public ShareRequest(String userEmail, BigDecimal amount) {
+            this(userEmail, amount, null);
+        }
     }
 }

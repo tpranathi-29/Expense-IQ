@@ -19,7 +19,13 @@ import java.util.Date;
 public class JwtUtil {
 
     @Value("${jwt.secret}")
-private String secret;
+    private String secret;
+
+    @Value("${jwt.access-token-expiration-ms:3600000}")
+    private long accessTokenExpirationMs;
+
+    @Value("${jwt.refresh-token-expiration-ms:2592000000}")
+    private long refreshTokenExpirationMs;
 
     private SecretKey secretKey;
 
@@ -31,28 +37,23 @@ private String secret;
     }
 
 
-    // Generate JWT Token
     public String generateToken(String email) {
+        return createToken(email, "access", accessTokenExpirationMs);
+        }
 
+        public String generateRefreshToken(String email) {
+        return createToken(email, "refresh", refreshTokenExpirationMs);
+        }
+
+        private String createToken(String email, String tokenType, long expirationMs) {
+        Date now = new Date();
         return Jwts.builder()
-
-                .subject(email)
-
-                .issuedAt(new Date())
-
-                .expiration(
-                        new Date(
-                                System.currentTimeMillis()
-                                        + 1000 * 60 * 60
-                        )
-                )
-
-                .signWith(
-        secretKey,
-                        SignatureAlgorithm.HS256
-                )
-
-                .compact();
+            .subject(email)
+            .claim("token_type", tokenType)
+            .issuedAt(now)
+            .expiration(new Date(now.getTime() + expirationMs))
+            .signWith(secretKey, SignatureAlgorithm.HS256)
+            .compact();
     }
 
     // Extract Email
@@ -99,15 +100,22 @@ private String secret;
     public boolean validateToken(String token) {
 
         try {
-
-            return !isTokenExpired(token);
-
+            Claims claims = extractClaims(token);
+            return !claims.getExpiration().before(new Date())
+                    && !"refresh".equals(claims.get("token_type", String.class));
         } catch (Exception e) {
-
             return false;
-
         }
+    }
 
+    public boolean validateRefreshToken(String token) {
+        try {
+            Claims claims = extractClaims(token);
+            return !claims.getExpiration().before(new Date())
+                    && "refresh".equals(claims.get("token_type", String.class));
+        } catch (Exception exception) {
+            return false;
+        }
 
     }
 

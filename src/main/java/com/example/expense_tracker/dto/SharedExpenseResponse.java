@@ -7,10 +7,12 @@ import java.util.List;
 public record SharedExpenseResponse(
         Long id,
         String description,
+        String category,
         BigDecimal totalAmount,
         LocalDate date,
         Member payer,
-        List<Share> shares) {
+        List<Share> shares,
+        String budgetWarning) {
 
     public record Member(Long id, String name, String email) {
     }

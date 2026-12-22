@@ -4,6 +4,7 @@ import net.sourceforge.tess4j.Tesseract;
 import net.sourceforge.tess4j.TesseractException;
 import org.springframework.stereotype.Service;
 
+import java.math.BigDecimal;
 import java.nio.file.Path;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -14,7 +15,7 @@ public class ReceiptOcrService {
     private static final Pattern MONEY_PATTERN = Pattern.compile(
             "(?i)(?:total|amount|grand total|balance|due)?\\s*[:#-]?\\s*[$€£]?\\s*(\\d{1,3}(?:[, ]\\d{3})*(?:\\.\\d{2})|\\d+\\.\\d{2})");
 
-    public OcrData extract(Path imagePath) {
+    public ReceiptOcrData extract(Path imagePath) {
         try {
             Tesseract tesseract = new Tesseract();
             String dataPath = System.getenv("TESSDATA_PREFIX");
@@ -22,9 +23,9 @@ public class ReceiptOcrService {
                 tesseract.setDatapath(dataPath);
             }
             String rawText = tesseract.doOCR(imagePath.toFile()).trim();
-            return new OcrData(rawText, findMerchant(rawText), findAmount(rawText), null);
+            return new ReceiptOcrData(rawText, findMerchant(rawText), findAmount(rawText), null);
         } catch (TesseractException | RuntimeException exception) {
-            return new OcrData("", null, null,
+            return new ReceiptOcrData("", null, null,
                     "Receipt uploaded, but OCR could not extract text. Configure TESSDATA_PREFIX on the server.");
         }
     }
@@ -37,18 +38,17 @@ public class ReceiptOcrService {
                 .orElse(null);
     }
 
-    private Double findAmount(String text) {
+    private BigDecimal findAmount(String text) {
         Matcher matcher = MONEY_PATTERN.matcher(text);
-        Double lastAmount = null;
+        BigDecimal lastAmount = null;
         while (matcher.find()) {
             try {
-                lastAmount = Double.parseDouble(matcher.group(1).replace(",", "").replace(" ", ""));
+                lastAmount = new BigDecimal(
+                        matcher.group(1).replace(",", "").replace(" ", ""));
             } catch (NumberFormatException ignored) {
             }
         }
         return lastAmount;
     }
 
-    public record OcrData(String rawText, String merchant, Double amount, String message) {
-    }
 }

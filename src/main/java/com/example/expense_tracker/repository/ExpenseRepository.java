@@ -1,8 +1,12 @@
 package com.example.expense_tracker.repository;
 
+import com.example.expense_tracker.dto.CategorySpendProjection;
+import com.example.expense_tracker.dto.MonthlyExpenseAggregate;
 import com.example.expense_tracker.dto.MonthlyExpenseProjection;
 import com.example.expense_tracker.model.Expense;
 
+import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.List;
 
 import org.springframework.data.domain.Page;
@@ -71,7 +75,7 @@ public interface ExpenseRepository extends JpaRepository<Expense, Long> {
             FROM Expense e
             WHERE e.user.email=:email
             """)
-    Double getTotalAmount(
+    BigDecimal getTotalAmount(
             @Param("email") String email
     );
 
@@ -99,15 +103,31 @@ public interface ExpenseRepository extends JpaRepository<Expense, Long> {
 
     @Query("""
             SELECT
-            FUNCTION('DATE_FORMAT',e.date,'%Y-%m') AS month,
+            YEAR(e.date) AS year,
+            MONTH(e.date) AS monthNumber,
             SUM(e.amount) AS totalAmount
             FROM Expense e
             WHERE e.user.email=:email
-            GROUP BY FUNCTION('DATE_FORMAT',e.date,'%Y-%m')
-            ORDER BY FUNCTION('DATE_FORMAT',e.date,'%Y-%m')
+            GROUP BY YEAR(e.date), MONTH(e.date)
+            ORDER BY YEAR(e.date), MONTH(e.date)
             """)
-    List<MonthlyExpenseProjection> getMonthlyExpenses(
+    List<MonthlyExpenseAggregate> getMonthlyExpenseAggregates(
             @Param("email") String email
+    );
+
+    @Query("""
+            SELECT e.category AS category, SUM(e.amount) AS totalAmount
+            FROM Expense e
+            WHERE e.user.id = :userId
+            AND LOWER(e.type) = 'expense'
+            AND e.date >= :startDate
+            AND e.date < :endDate
+            GROUP BY e.category
+            """)
+    List<CategorySpendProjection> getCategorySpending(
+            @Param("userId") Long userId,
+            @Param("startDate") LocalDate startDate,
+            @Param("endDate") LocalDate endDate
     );
 
 }

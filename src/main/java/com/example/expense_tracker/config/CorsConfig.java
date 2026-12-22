@@ -1,7 +1,9 @@
 package com.example.expense_tracker.config;
 
 import java.util.Arrays;
+import java.util.List;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.cors.CorsConfiguration;
@@ -11,20 +13,16 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 @Configuration
 public class CorsConfig {
 
+    // Comes from cors.allowed-origins in application.properties
+    @Value("${cors.allowed-origins}")
+    private List<String> allowedOrigins;
+
     @Bean
     public CorsConfigurationSource corsConfigurationSource() {
 
         CorsConfiguration configuration = new CorsConfiguration();
 
-        configuration.setAllowedOrigins(Arrays.asList(
-            "https://expense-tracker-frontend-three-orpin.vercel.app",
-            "http://localhost:5173",
-            "http://localhost:3000"
-        ));
-
-        configuration.setAllowedOriginPatterns(Arrays.asList(
-            "https://*.vercel.app"
-        ));
+        configuration.setAllowedOrigins(allowedOrigins);
 
         configuration.setAllowedMethods(Arrays.asList(
             "GET",

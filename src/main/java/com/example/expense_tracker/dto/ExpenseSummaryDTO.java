@@ -1,23 +1,25 @@
 package com.example.expense_tracker.dto;
 
+import java.math.BigDecimal;
+
 public class ExpenseSummaryDTO {
 
-    private double totalExpense;
+    private BigDecimal totalExpense;
     private int totalTransactions;
 
     public ExpenseSummaryDTO() {
     }
 
-    public ExpenseSummaryDTO(double totalExpense, int totalTransactions) {
+    public ExpenseSummaryDTO(BigDecimal totalExpense, int totalTransactions) {
         this.totalExpense = totalExpense;
         this.totalTransactions = totalTransactions;
     }
 
-    public double getTotalExpense() {
+    public BigDecimal getTotalExpense() {
         return totalExpense;
     }
 
-    public void setTotalExpense(double totalExpense) {
+    public void setTotalExpense(BigDecimal totalExpense) {
         this.totalExpense = totalExpense;
     }
 

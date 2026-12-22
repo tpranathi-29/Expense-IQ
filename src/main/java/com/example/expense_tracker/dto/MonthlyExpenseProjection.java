@@ -1,8 +1,8 @@
 package com.example.expense_tracker.dto;
 
-public interface MonthlyExpenseProjection {
+import java.math.BigDecimal;
 
-    String getMonth();
-
-    Double getTotalAmount();
+public record MonthlyExpenseProjection(
+        String month,
+        BigDecimal totalAmount) {
 }

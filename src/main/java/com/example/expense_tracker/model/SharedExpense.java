@@ -24,6 +24,9 @@ public class SharedExpense {
     @Column(nullable = false, length = 160)
     private String description;
 
+    @Column(nullable = false)
+    private String category = "Other";
+
     @Column(nullable = false, precision = 12, scale = 2)
     private BigDecimal totalAmount;
 

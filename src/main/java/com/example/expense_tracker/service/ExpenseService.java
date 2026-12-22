@@ -1,6 +1,9 @@
 package com.example.expense_tracker.service;
 
+import com.example.expense_tracker.dto.ExpenseRequest;
+import com.example.expense_tracker.dto.ExpenseResponse;
 import com.example.expense_tracker.dto.ExpenseSummaryDTO;
+import com.example.expense_tracker.dto.MonthlyExpenseAggregate;
 import com.example.expense_tracker.dto.MonthlyExpenseProjection;
 import com.example.expense_tracker.dto.ReceiptOcrResult;
 import com.example.expense_tracker.exception.ResourceNotFoundException;
@@ -12,16 +15,15 @@ import com.example.expense_tracker.repository.UserRepository;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.io.IOException;
-import java.nio.file.Files;
+import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
-import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
 import java.util.List;
-import java.util.UUID;
+import java.util.Locale;
 
 @Service
 public class ExpenseService {
@@ -30,57 +32,73 @@ public class ExpenseService {
     private final UserRepository userRepository;
     private final PdfService pdfService;
     private final ReceiptOcrService receiptOcrService;
+    private final ReceiptStorageService receiptStorageService;
+    private final BudgetService budgetService;
 
     public ExpenseService(
             ExpenseRepository expenseRepository,
             UserRepository userRepository,
             PdfService pdfService,
-            ReceiptOcrService receiptOcrService) {
+            ReceiptOcrService receiptOcrService,
+            ReceiptStorageService receiptStorageService,
+            BudgetService budgetService) {
 
         this.expenseRepository = expenseRepository;
         this.userRepository = userRepository;
         this.pdfService = pdfService;
         this.receiptOcrService = receiptOcrService;
+        this.receiptStorageService = receiptStorageService;
+        this.budgetService = budgetService;
     }
 
     // =====================================================
     // Add Expense
     // =====================================================
 
-    public Expense addExpense(
-            Expense expense,
+    public ExpenseResponse addExpense(
+            ExpenseRequest request,
             String email) {
 
         User user = userRepository.findByEmail(email)
                 .orElseThrow(() ->
                         new ResourceNotFoundException("User not found"));
 
+        Expense expense = new Expense();
+        expense.setTitle(request.title());
+        expense.setAmount(request.amount());
+        expense.setCategory(request.category());
+        expense.setType(request.type());
+        expense.setDate(request.date());
+        expense.setDescription(request.description());
         expense.setUser(user);
 
-        return expenseRepository.save(expense);
+        Expense saved = expenseRepository.save(expense);
+        return toResponse(saved, budgetWarningFor(saved));
     }
 
     // =====================================================
     // Get All Expenses
     // =====================================================
 
-    public List<Expense> getAllExpenses(String email) {
+    public List<ExpenseResponse> getAllExpenses(String email) {
 
-        return expenseRepository.findByUserEmail(email);
+        return expenseRepository.findByUserEmail(email).stream()
+                .map(this::toResponse)
+                .toList();
     }
 
     // =====================================================
     // Pagination
     // =====================================================
 
-    public Page<Expense> getExpenses(
+    public Page<ExpenseResponse> getExpenses(
             String email,
             Pageable pageable) {
 
         return expenseRepository.findByUserEmail(
                 email,
                 pageable
-        );
+        ).map(this::toResponse);
     }
 
     // =====================================================
@@ -96,7 +114,7 @@ public class ExpenseService {
                         new ResourceNotFoundException("Expense not found"));
 
         if (!expense.getUser().getEmail().equals(email)) {
-            throw new ResourceNotFoundException("Access denied");
+            throw new AccessDeniedException("Access denied");
         }
 
         return expense;
@@ -106,9 +124,9 @@ public class ExpenseService {
     // Update Expense
     // =====================================================
 
-    public Expense updateExpense(
+    public ExpenseResponse updateExpense(
             Long id,
-            Expense updatedExpense,
+            ExpenseRequest request,
             String email) {
 
         Expense expense = expenseRepository.findById(id)
@@ -116,21 +134,22 @@ public class ExpenseService {
                         new ResourceNotFoundException("Expense not found"));
 
         if (!expense.getUser().getEmail().equals(email)) {
-            throw new ResourceNotFoundException("Access denied");
+            throw new AccessDeniedException("Access denied");
         }
 
-        expense.setTitle(updatedExpense.getTitle());
-        expense.setAmount(updatedExpense.getAmount());
-        expense.setCategory(updatedExpense.getCategory());
-        expense.setType(updatedExpense.getType());
-        expense.setDate(updatedExpense.getDate());
-        expense.setDescription(updatedExpense.getDescription());
+        expense.setTitle(request.title());
+        expense.setAmount(request.amount());
+        expense.setCategory(request.category());
+        expense.setType(request.type());
+        expense.setDate(request.date());
+        expense.setDescription(request.description());
 
-        return expenseRepository.save(expense);
+        Expense saved = expenseRepository.save(expense);
+        return toResponse(saved, budgetWarningFor(saved));
     }
 
     // =====================================================
-    // Delete Expense
+    // Delete Expense (also removes its receipt file)
     // =====================================================
 
     public void deleteExpense(
@@ -142,54 +161,90 @@ public class ExpenseService {
                         new ResourceNotFoundException("Expense not found"));
 
         if (!expense.getUser().getEmail().equals(email)) {
-            throw new ResourceNotFoundException("Access denied");
+            throw new AccessDeniedException("Access denied");
         }
 
+        String receiptFileName = expense.getReceipt();
+
         expenseRepository.delete(expense);
+
+        if (receiptFileName != null) {
+            receiptStorageService.delete(receiptFileName);
+        }
     }
-        // =====================================================
+
+    // =====================================================
     // Dashboard Summary
     // =====================================================
 
     public ExpenseSummaryDTO getSummary(String email) {
 
-        Double totalAmount = expenseRepository.getTotalAmount(email);
+        BigDecimal totalAmount = expenseRepository.getTotalAmount(email);
 
         Long totalTransactions =
                 expenseRepository.getTotalTransactions(email);
 
         return new ExpenseSummaryDTO(
-                totalAmount == null ? 0.0 : totalAmount,
+                totalAmount == null ? BigDecimal.ZERO : totalAmount,
                 totalTransactions == null ? 0 : totalTransactions.intValue()
         );
+    }
+
+    private ExpenseResponse toResponse(Expense expense) {
+        return toResponse(expense, null);
+    }
+
+    private ExpenseResponse toResponse(
+            Expense expense,
+            String budgetWarning) {
+        return new ExpenseResponse(
+                expense.getId(),
+                expense.getTitle(),
+                expense.getAmount(),
+                expense.getCategory(),
+                expense.getType(),
+                expense.getDate(),
+                expense.getDescription(),
+                expense.getReceipt(),
+                budgetWarning);
+    }
+
+    private String budgetWarningFor(Expense expense) {
+        if (!"Expense".equalsIgnoreCase(expense.getType())) {
+            return null;
+        }
+        return budgetService.personalBudgetWarning(
+                expense.getUser().getId(),
+                expense.getCategory(),
+                expense.getDate());
     }
 
     // =====================================================
     // Category Filter
     // =====================================================
 
-    public List<Expense> getByCategory(
+    public List<ExpenseResponse> getByCategory(
             String category,
             String email) {
 
         return expenseRepository.findByCategoryAndUserEmail(
                 category,
                 email
-        );
+        ).stream().map(this::toResponse).toList();
     }
 
     // =====================================================
     // Search Expenses
     // =====================================================
 
-    public List<Expense> searchExpenses(
+    public List<ExpenseResponse> searchExpenses(
             String keyword,
             String email) {
 
         return expenseRepository.searchExpenses(
                 keyword,
                 email
-        );
+        ).stream().map(this::toResponse).toList();
     }
 
     // =====================================================
@@ -199,9 +254,18 @@ public class ExpenseService {
     public List<MonthlyExpenseProjection> getMonthlyExpenses(
             String email) {
 
-        return expenseRepository.getMonthlyExpenses(email);
+        return expenseRepository.getMonthlyExpenseAggregates(email).stream()
+                .map(month -> new MonthlyExpenseProjection(
+                        String.format(
+                                Locale.ROOT,
+                                "%04d-%02d",
+                                month.getYear(),
+                                month.getMonthNumber()),
+                        month.getTotalAmount()))
+                .toList();
     }
-        // =====================================================
+
+    // =====================================================
     // Upload Receipt
     // =====================================================
 
@@ -215,70 +279,92 @@ public class ExpenseService {
                         new ResourceNotFoundException("Expense not found"));
 
         if (!expense.getUser().getEmail().equals(email)) {
-            throw new ResourceNotFoundException("Access denied");
+            throw new AccessDeniedException("Access denied");
         }
 
+        // Checks the real file type, then saves it under a UUID name.
+        // Throws an error (HTTP 400) if the file is not JPG or PNG.
+        ReceiptStorageService.StoredReceipt stored =
+                receiptStorageService.store(file);
+
+        String previousReceipt = expense.getReceipt();
+
+        expense.setReceipt(stored.fileName());
+
         try {
-
-            Path uploadPath = Paths.get("uploads");
-
-            if (!Files.exists(uploadPath)) {
-                Files.createDirectories(uploadPath);
-            }
-
-            String fileName = System.currentTimeMillis()
-                    + "_"
-                    + file.getOriginalFilename();
-
-            Path filePath = uploadPath.resolve(fileName);
-
-            Files.copy(
-                    file.getInputStream(),
-                    filePath,
-                    StandardCopyOption.REPLACE_EXISTING
-            );
-
-            expense.setReceipt(fileName);
-
             expenseRepository.save(expense);
+        } catch (RuntimeException exception) {
+            // Database save failed: do not leave an unused file behind
+            receiptStorageService.delete(stored.fileName());
+            throw exception;
+        }
 
-                ReceiptOcrService.OcrData ocr = receiptOcrService.extract(filePath);
-                return new ReceiptOcrResult(
-                    fileName,
+        // The old receipt is replaced, so remove its file
+        if (previousReceipt != null) {
+            receiptStorageService.delete(previousReceipt);
+        }
+
+        Path temporaryFile = receiptStorageService.saveTemporaryImage(file);
+        ReceiptOcrData ocr;
+        try {
+            ocr = receiptOcrService.extract(temporaryFile);
+        } finally {
+            receiptStorageService.deleteTemporary(temporaryFile);
+        }
+
+        return new ReceiptOcrResult(
+                stored.fileName(),
+                ocr.merchant(),
+                ocr.amount(),
+                ocr.rawText(),
+                ocr.message() == null
+                        ? "Receipt uploaded and analyzed."
+                        : ocr.message());
+    }
+    public ReceiptOcrResult analyzeReceipt(MultipartFile file, String email) {
+        Path temporaryFile = receiptStorageService.saveTemporaryImage(file);
+        try {
+            ReceiptOcrData ocr =
+                    receiptOcrService.extract(temporaryFile);
+            return new ReceiptOcrResult(
+                    null,
                     ocr.merchant(),
                     ocr.amount(),
                     ocr.rawText(),
-                    ocr.message() == null ? "Receipt uploaded and analyzed." : ocr.message());
+                    ocr.message() == null
+                            ? "Receipt analyzed."
+                            : ocr.message());
 
-        } catch (IOException e) {
+        } finally {
 
-            throw new RuntimeException(
-                    "Failed to upload receipt.",
-                    e
-            );
+            receiptStorageService.deleteTemporary(temporaryFile);
         }
     }
 
-    public ReceiptOcrResult analyzeReceipt(MultipartFile file, String email) {
-        if (file == null || file.isEmpty()) {
-            throw new IllegalArgumentException("Receipt file is required");
+    // =====================================================
+    // Get Receipt File (only the owner of the expense)
+    // =====================================================
+
+    public ReceiptStorageService.ReceiptFile getReceiptFile(
+            Long id,
+            String email) {
+
+        Expense expense = expenseRepository.findById(id)
+                .orElseThrow(() ->
+                        new ResourceNotFoundException("Expense not found"));
+
+        if (!expense.getUser().getEmail().equals(email)) {
+            throw new AccessDeniedException("Access denied");
         }
 
-        Path temporaryFile = Paths.get(System.getProperty("java.io.tmpdir"),
-                "receipt-" + UUID.randomUUID() + "-" + file.getOriginalFilename());
-        try {
-            file.transferTo(temporaryFile);
-            ReceiptOcrService.OcrData ocr = receiptOcrService.extract(temporaryFile);
-            return new ReceiptOcrResult(null, ocr.merchant(), ocr.amount(), ocr.rawText(),
-                    ocr.message() == null ? "Receipt analyzed." : ocr.message());
-        } catch (IOException exception) {
-            throw new RuntimeException("Failed to analyze receipt.", exception);
-        } finally {
-            try {
-                Files.deleteIfExists(temporaryFile);
-            } catch (IOException ignored) {
-            }
+        if (expense.getReceipt() == null
+                || expense.getReceipt().isBlank()) {
+
+            throw new ResourceNotFoundException(
+                    "No receipt uploaded for this expense");
         }
+
+        return receiptStorageService.load(expense.getReceipt());
     }
 
     // =====================================================
@@ -294,6 +380,34 @@ public class ExpenseService {
                 expenses,
                 email
         );
+    }
+
+    public byte[] generateCsvExport(String email) {
+        StringBuilder csv = new StringBuilder(
+                "id,title,amount,category,type,date,description\r\n");
+        for (Expense expense : expenseRepository.findByUserEmail(email)) {
+            csv.append(expense.getId()).append(',')
+                    .append(csvText(expense.getTitle())).append(',')
+                    .append(expense.getAmount().toPlainString()).append(',')
+                    .append(csvText(expense.getCategory())).append(',')
+                    .append(csvText(expense.getType())).append(',')
+                    .append(expense.getDate()).append(',')
+                    .append(csvText(expense.getDescription()))
+                    .append("\r\n");
+        }
+        return csv.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    private String csvText(String value) {
+        String safeValue = value == null ? "" : value;
+        String firstSignificantCharacter = safeValue.stripLeading();
+        if (firstSignificantCharacter.startsWith("=")
+                || firstSignificantCharacter.startsWith("+")
+                || firstSignificantCharacter.startsWith("-")
+                || firstSignificantCharacter.startsWith("@")) {
+            safeValue = "'" + safeValue;
+        }
+        return "\"" + safeValue.replace("\"", "\"\"") + "\"";
     }
 
 }

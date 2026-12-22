@@ -12,6 +12,7 @@ import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 
 @Entity
@@ -32,8 +33,8 @@ public class Expense {
 
     @NotNull(message = "Amount is required")
     @Positive(message = "Amount must be greater than 0")
-    @Column(nullable = false)
-    private Double amount;
+    @Column(nullable = false, precision = 19, scale = 2)
+    private BigDecimal amount;
 
     @NotBlank(message = "Category is required")
     @Column(nullable = false)

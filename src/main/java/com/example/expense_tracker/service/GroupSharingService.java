@@ -4,14 +4,14 @@ import com.example.expense_tracker.dto.*;
 import com.example.expense_tracker.exception.ResourceNotFoundException;
 import com.example.expense_tracker.model.*;
 import com.example.expense_tracker.repository.*;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDateTime;
 import java.util.*;
-import java.util.function.Function;
-import java.util.stream.Collectors;
 
 @Service
 public class GroupSharingService {
@@ -22,16 +22,22 @@ public class GroupSharingService {
     private final SharedExpenseRepository sharedExpenseRepository;
     private final SettlementRepository settlementRepository;
     private final UserRepository userRepository;
+    private final BudgetService budgetService;
+    private final ApplicationEventPublisher eventPublisher;
 
     public GroupSharingService(
             ExpenseGroupRepository groupRepository,
             SharedExpenseRepository sharedExpenseRepository,
             SettlementRepository settlementRepository,
-            UserRepository userRepository) {
+            UserRepository userRepository,
+            BudgetService budgetService,
+            ApplicationEventPublisher eventPublisher) {
         this.groupRepository = groupRepository;
         this.sharedExpenseRepository = sharedExpenseRepository;
         this.settlementRepository = settlementRepository;
         this.userRepository = userRepository;
+        this.budgetService = budgetService;
+        this.eventPublisher = eventPublisher;
     }
 
     @Transactional
@@ -55,8 +61,17 @@ public class GroupSharingService {
     public GroupResponse addMember(Long groupId, AddGroupMemberRequest request, String requesterEmail) {
         ExpenseGroup group = memberGroup(groupId, requesterEmail);
         User member = user(request.email());
-        group.getMembers().add(member);
-        return toGroupResponse(groupRepository.save(group));
+        boolean added = group.getMembers().add(member);
+        ExpenseGroup saved = groupRepository.save(group);
+        if (added) {
+            User addedBy = memberByEmail(group, requesterEmail);
+            eventPublisher.publishEvent(new GroupMemberAddedEvent(
+                    member.getEmail(),
+                    member.getName(),
+                    group.getName(),
+                    addedBy.getName()));
+        }
+        return toGroupResponse(saved);
     }
 
     @Transactional(readOnly = true)
@@ -72,40 +87,35 @@ public class GroupSharingService {
             Long groupId,
             SharedExpenseRequest request,
             String requesterEmail) {
-        ExpenseGroup group = memberGroup(groupId, requesterEmail);
+        ExpenseGroup group = memberGroupForUpdate(groupId, requesterEmail);
         User payer = memberByEmail(group, request.payerEmail());
 
-        Map<String, SharedExpenseRequest.ShareRequest> uniqueShares = request.shares().stream()
-                .collect(Collectors.toMap(
-                        share -> share.userEmail().toLowerCase(Locale.ROOT),
-                        Function.identity(),
-                        (first, second) -> {
-                            throw new IllegalArgumentException("Each group member may appear only once in shares");
-                        }));
-
-        BigDecimal shareTotal = uniqueShares.values().stream()
-                .map(SharedExpenseRequest.ShareRequest::amount)
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
-        if (shareTotal.subtract(request.totalAmount()).abs().compareTo(CENT) > 0) {
-            throw new IllegalArgumentException("Share amounts must add up exactly to the total amount");
-        }
+        List<ResolvedShare> shares = resolveShares(request);
 
         SharedExpense expense = new SharedExpense();
         expense.setDescription(request.description().trim());
-        expense.setTotalAmount(request.totalAmount().setScale(2));
+        String category = request.category() == null || request.category().isBlank()
+                ? "Other"
+                : request.category().trim();
+        expense.setCategory(category);
+        expense.setTotalAmount(currencyAmount(request.totalAmount()));
         expense.setDate(request.date());
         expense.setGroup(group);
         expense.setPayer(payer);
 
-        for (SharedExpenseRequest.ShareRequest shareRequest : uniqueShares.values()) {
+        for (ResolvedShare resolvedShare : shares) {
             ExpenseShare share = new ExpenseShare();
             share.setSharedExpense(expense);
-            share.setUser(memberByEmail(group, shareRequest.userEmail()));
-            share.setAmount(shareRequest.amount().setScale(2));
+            share.setUser(memberByEmail(group, resolvedShare.userEmail()));
+            share.setAmount(resolvedShare.amount());
             expense.getShares().add(share);
         }
 
-        return toSharedExpenseResponse(sharedExpenseRepository.save(expense));
+        SharedExpense saved = sharedExpenseRepository.save(expense);
+        return toSharedExpenseResponse(
+                saved,
+                budgetService.groupBudgetWarning(
+                        groupId, category, saved.getDate()));
     }
 
     @Transactional(readOnly = true)
@@ -118,7 +128,7 @@ public class GroupSharingService {
 
     @Transactional
     public SettlementResponse settle(Long groupId, SettlementRequest request, String fromEmail) {
-        ExpenseGroup group = memberGroup(groupId, fromEmail);
+        ExpenseGroup group = memberGroupForUpdate(groupId, fromEmail);
         User from = memberByEmail(group, fromEmail);
         User to = memberByEmail(group, request.toUserEmail());
         if (from.getId().equals(to.getId())) {
@@ -142,7 +152,15 @@ public class GroupSharingService {
         settlement.setAmount(request.amount().setScale(2));
         settlement.setNote(request.note());
         settlement.setCreatedAt(LocalDateTime.now());
-        return toSettlementResponse(settlementRepository.save(settlement));
+        Settlement saved = settlementRepository.save(settlement);
+        eventPublisher.publishEvent(new SettlementRecordedEvent(
+                group.getName(),
+                from.getName(),
+                from.getEmail(),
+                to.getName(),
+                to.getEmail(),
+                saved.getAmount()));
+        return toSettlementResponse(saved);
     }
 
     @Transactional(readOnly = true)
@@ -197,6 +215,16 @@ public class GroupSharingService {
     private ExpenseGroup memberGroup(Long id, String email) {
         ExpenseGroup group = groupRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Group not found"));
+        return requireMember(group, email);
+    }
+
+    private ExpenseGroup memberGroupForUpdate(Long id, String email) {
+        ExpenseGroup group = groupRepository.findByIdForUpdate(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Group not found"));
+        return requireMember(group, email);
+    }
+
+    private ExpenseGroup requireMember(ExpenseGroup group, String email) {
         if (group.getMembers().stream().noneMatch(member -> member.getEmail().equalsIgnoreCase(email))) {
             throw new ResourceNotFoundException("You are not a member of this group");
         }
@@ -215,6 +243,103 @@ public class GroupSharingService {
                 .orElseThrow(() -> new ResourceNotFoundException("User not found"));
     }
 
+    private List<ResolvedShare> resolveShares(SharedExpenseRequest request) {
+        Map<String, SharedExpenseRequest.ShareRequest> uniqueShares =
+                new LinkedHashMap<>();
+        for (SharedExpenseRequest.ShareRequest share : request.shares()) {
+            String key = share.userEmail().toLowerCase(Locale.ROOT);
+            if (uniqueShares.putIfAbsent(key, share) != null) {
+                throw new IllegalArgumentException(
+                        "Each group member may appear only once in shares");
+            }
+        }
+
+        SharedExpenseRequest.SplitType splitType = request.splitType() == null
+                ? SharedExpenseRequest.SplitType.AMOUNT
+                : request.splitType();
+        BigDecimal total = currencyAmount(request.totalAmount());
+
+        if (splitType == SharedExpenseRequest.SplitType.AMOUNT) {
+            List<ResolvedShare> shares = new ArrayList<>();
+            BigDecimal shareTotal = BigDecimal.ZERO;
+            for (SharedExpenseRequest.ShareRequest share : uniqueShares.values()) {
+                if (share.amount() == null
+                        || share.amount().signum() <= 0
+                        || share.percentage() != null) {
+                    throw new IllegalArgumentException(
+                            "Each amount split must have a positive amount only");
+                }
+                BigDecimal amount = currencyAmount(share.amount());
+                shares.add(new ResolvedShare(share.userEmail(), amount));
+                shareTotal = shareTotal.add(amount);
+            }
+            if (shareTotal.compareTo(total) != 0) {
+                throw new IllegalArgumentException(
+                        "Share amounts must add up exactly to the total amount");
+            }
+            return shares;
+        }
+
+        BigDecimal percentageTotal = BigDecimal.ZERO;
+        List<PercentageShare> percentageShares = new ArrayList<>();
+        for (SharedExpenseRequest.ShareRequest share : uniqueShares.values()) {
+            if (share.percentage() == null
+                    || share.percentage().signum() <= 0
+                    || share.amount() != null) {
+                throw new IllegalArgumentException(
+                        "Each percentage split must have a positive percentage only");
+            }
+            percentageTotal = percentageTotal.add(share.percentage());
+            BigDecimal exactAmount = total
+                    .multiply(share.percentage())
+                    .movePointLeft(2);
+            BigDecimal roundedDown = exactAmount.setScale(2, RoundingMode.DOWN);
+            percentageShares.add(new PercentageShare(
+                    share.userEmail(),
+                    roundedDown,
+                    exactAmount.subtract(roundedDown)));
+        }
+        if (percentageTotal.compareTo(new BigDecimal("100")) != 0) {
+            throw new IllegalArgumentException(
+                    "Share percentages must add up to 100");
+        }
+
+        BigDecimal allocated = percentageShares.stream()
+                .map(PercentageShare::amount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        int remainingCents = total.subtract(allocated)
+                .movePointRight(2)
+                .intValueExact();
+        List<Integer> centRecipients = new ArrayList<>();
+        for (int index = 0; index < percentageShares.size(); index++) {
+            centRecipients.add(index);
+        }
+        centRecipients.sort(Comparator.comparing(
+                (Integer index) -> percentageShares.get(index).fractionalCent())
+                .reversed());
+
+        Set<Integer> receiveExtraCent = new HashSet<>(
+                centRecipients.subList(0, remainingCents));
+        List<ResolvedShare> resolved = new ArrayList<>();
+        for (int index = 0; index < percentageShares.size(); index++) {
+            PercentageShare share = percentageShares.get(index);
+            BigDecimal amount = receiveExtraCent.contains(index)
+                    ? share.amount().add(CENT)
+                    : share.amount();
+            resolved.add(new ResolvedShare(share.userEmail(), amount));
+        }
+        return resolved;
+    }
+
+    private BigDecimal currencyAmount(BigDecimal amount) {
+        try {
+            return amount.setScale(2, RoundingMode.UNNECESSARY);
+        } catch (ArithmeticException exception) {
+            throw new IllegalArgumentException(
+                    "Amounts must have no more than two decimal places");
+        }
+    }
+
     private GroupResponse toGroupResponse(ExpenseGroup group) {
         return new GroupResponse(group.getId(), group.getName(), group.getOwner().getEmail(),
                 group.getMembers().stream()
@@ -224,10 +349,22 @@ public class GroupSharingService {
     }
 
     private SharedExpenseResponse toSharedExpenseResponse(SharedExpense expense) {
-        return new SharedExpenseResponse(expense.getId(), expense.getDescription(), expense.getTotalAmount(), expense.getDate(),
-                member(expense.getPayer()), expense.getShares().stream()
+        return toSharedExpenseResponse(expense, null);
+    }
+
+    private SharedExpenseResponse toSharedExpenseResponse(
+            SharedExpense expense,
+            String budgetWarning) {
+        return new SharedExpenseResponse(
+                expense.getId(),
+                expense.getDescription(),
+                expense.getCategory(),
+                expense.getTotalAmount(),
+                expense.getDate(),
+                member(expense.getPayer()),
+                expense.getShares().stream()
                         .map(share -> new SharedExpenseResponse.Share(member(share.getUser()), share.getAmount()))
-                        .toList());
+                        .toList(), budgetWarning);
     }
 
     private SharedExpenseResponse.Member member(User user) {
@@ -240,5 +377,14 @@ public class GroupSharingService {
     }
 
     private record Pair(User first, User second) {
+    }
+
+    private record ResolvedShare(String userEmail, BigDecimal amount) {
+    }
+
+    private record PercentageShare(
+            String userEmail,
+            BigDecimal amount,
+            BigDecimal fractionalCent) {
     }
 }

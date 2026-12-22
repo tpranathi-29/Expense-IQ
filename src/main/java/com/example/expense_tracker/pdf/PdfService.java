@@ -7,6 +7,7 @@ import com.lowagie.text.pdf.*;
 import org.springframework.stereotype.Service;
 
 import java.io.ByteArrayOutputStream;
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
 
@@ -84,8 +85,8 @@ public class PdfService {
             addHeader(table, "Date");
             addHeader(table, "Description");
 
-            double totalIncome = 0;
-            double totalExpense = 0;
+            BigDecimal totalIncome = BigDecimal.ZERO;
+            BigDecimal totalExpense = BigDecimal.ZERO;
 
             for (Expense expense : expenses) {
 
@@ -117,11 +118,11 @@ public class PdfService {
 
                 if ("Income".equalsIgnoreCase(expense.getType())) {
 
-                    totalIncome += expense.getAmount();
+                    totalIncome = totalIncome.add(expense.getAmount());
 
                 } else {
 
-                    totalExpense += expense.getAmount();
+                    totalExpense = totalExpense.add(expense.getAmount());
 
                 }
             }
@@ -152,7 +153,7 @@ public class PdfService {
                     "Balance : "
                             + String.format(
                                     "%.2f",
-                                    totalIncome - totalExpense),
+                                    totalIncome.subtract(totalExpense)),
                     normalFont));
 
             document.add(new Paragraph(" "));

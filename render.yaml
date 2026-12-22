@@ -5,7 +5,7 @@ services:
     region: oregon
     plan: free
     dockerfilePath: ./Dockerfile
-    healthCheckPath: /swagger-ui/index.html
+    healthCheckPath: /actuator/health
     autoDeploy: true
     envVars:
       - key: DB_URL
@@ -16,3 +16,23 @@ services:
         sync: false
       - key: JWT_SECRET
         generateValue: true
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      - key: CLOUDINARY_CLOUD_NAME
+        sync: false
+      - key: CLOUDINARY_API_KEY
+        sync: false
+      - key: CLOUDINARY_API_SECRET
+        sync: false
+      - key: MAIL_ENABLED
+        value: "false"
+      - key: MAIL_HOST
+        sync: false
+      - key: MAIL_PORT
+        value: "587"
+      - key: MAIL_USERNAME
+        sync: false
+      - key: MAIL_PASSWORD
+        sync: false
+      - key: MAIL_FROM
+        sync: false
